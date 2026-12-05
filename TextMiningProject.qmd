@@ -1,0 +1,81 @@
+---
+title: "TextMining"
+format: pdf
+editor: visual
+---
+
+```{r}
+
+library(tm)
+library(glmnet)
+library(topicmodels)
+
+#Load and combine data
+train <- read.csv("train.csv", stringsAsFactors = FALSE)
+val <- read.csv("validation.csv", stringsAsFactors = FALSE)
+test <- read.csv("test.csv", stringsAsFactors = FALSE)
+
+data <- rbind(train, val)
+
+# remove empty and duplicate reviews
+data <- data[!is.na(data$review_text) & data$review_text != "", ]
+data <- data[!duplicated(data$review_text), ]
+test <- test[!is.na(test$review_text) & test$review_text != "", ]
+
+cat("Rows:", nrow(data), "\n")
+print(prop.table(table(data$recommended)))
+
+#turn text into word counts
+reviews <- c(data$review_text, test$review_text)
+reviews <- iconv(reviews, "UTF-8", "ASCII", sub = "")
+
+corpus <- VCorpus(VectorSource(reviews))
+corpus <- tm_map(corpus, content_transformer(tolower))
+corpus <- tm_map(corpus, removePunctuation)
+corpus <- tm_map(corpus, removeNumbers)
+corpus <- tm_map(corpus, removeWords, stopwords("english"))
+
+word_matrix <- DocumentTermMatrix(corpus, control = list(wordLengths = c(3, Inf)))
+word_matrix <- removeSparseTerms(word_matrix, 0.995)
+
+num_train <- nrow(data)
+train_matrix <- as.matrix(word_matrix[seq_len(num_train), ])
+test_matrix <- as.matrix(word_matrix[(num_train + 1):nrow(word_matrix), ])
+
+train_labels <- factor(data$recommended)
+test_labels <- factor(test$recommended, levels = levels(train_labels))
+
+# Logistic regression with 5-fold cross-validation
+set.seed(42)
+
+model <- cv.glmnet(train_matrix, train_labels, family = "binomial",
+                   nfolds = 5, type.measure = "class")
+
+cat("Cross-validated accuracy:", 1 - min(model$cvm), "\n")
+
+# Test the model and compare to a baseline
+predictions <- factor(
+  predict(model, test_matrix, s = "lambda.min", type = "class"),
+  levels = levels(train_labels)
+)
+
+print(table(Actual = test_labels, Predicted = predictions))
+cat("Model accuracy:", mean(predictions == test_labels), "\n")
+cat("Baseline accuracy (always guess majority):",
+    max(prop.table(table(test_labels))), "\n")
+
+#important words
+word_coefficients <- as.matrix(coef(model, s = "lambda.min"))[-1, 1]
+print(head(sort(word_coefficients), 15))
+print(tail(sort(word_coefficients), 15))
+
+# Topic modeling
+topic_matrix <- word_matrix[seq_len(num_train), ]
+topic_matrix <- topic_matrix[slam::row_sums(topic_matrix) > 0, ]
+
+topic_model <- LDA(topic_matrix, k = 6)
+print(terms(topic_model, 10))
+
+
+
+```
